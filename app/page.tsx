@@ -663,6 +663,7 @@ function UploadDrop({ onUpload, accept, label, sub }: any) {
 
 function Overlay({ imgRef, imageDims, instances, hoveredInst, exemplarBoxes, drawing, points }: any) {
   const [rect, setRect] = useState<{ width: number; height: number } | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const update = () => {
@@ -677,29 +678,67 @@ function Overlay({ imgRef, imageDims, instances, hoveredInst, exemplarBoxes, dra
     return () => ro.disconnect();
   }, [imgRef, imageDims]);
 
+  // Render colored mask fills onto canvas
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !rect || !imageDims.w) return;
+
+    // Use device pixel ratio for crisp output
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+    canvas.style.width = `${rect.width}px`;
+    canvas.style.height = `${rect.height}px`;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+
+    if (!instances.length) return;
+
+    // Draw each mask in its color
+    instances.forEach((inst: Instance, i: number) => {
+      const color = PALETTE[i % PALETTE.length];
+      const isHovered = hoveredInst === i;
+      const opacity = isHovered ? 0.65 : 0.45;
+
+      const img = new window.Image();
+      img.onload = () => {
+        // Offscreen canvas to colorize the white mask
+        const off = document.createElement('canvas');
+        off.width = img.width;
+        off.height = img.height;
+        const offCtx = off.getContext('2d');
+        if (!offCtx) return;
+
+        // 1. Draw the white mask
+        offCtx.drawImage(img, 0, 0);
+        // 2. Tint it: 'source-in' keeps only the existing alpha and fills with color
+        offCtx.globalCompositeOperation = 'source-in';
+        offCtx.fillStyle = color;
+        offCtx.fillRect(0, 0, off.width, off.height);
+
+        // 3. Composite onto main canvas at the right opacity
+        ctx.globalAlpha = opacity;
+        ctx.drawImage(off, 0, 0, rect.width, rect.height);
+        ctx.globalAlpha = 1;
+      };
+      img.src = inst.mask_png;
+    });
+  }, [instances, hoveredInst, rect, imageDims]);
+
   if (!rect || !imageDims.w) return null;
   const sx = rect.width / imageDims.w;
   const sy = rect.height / imageDims.h;
 
   return (
     <div className="absolute inset-0 pointer-events-none" style={{ width: rect.width, height: rect.height }}>
-      {instances.map((inst: Instance, i: number) => {
-        const color = PALETTE[i % PALETTE.length];
-        const isHovered = hoveredInst === i;
-        return (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            key={i}
-            src={inst.mask_png}
-            alt=""
-            className="absolute inset-0 w-full h-full mix-blend-screen transition-opacity"
-            style={{
-              opacity: isHovered ? 0.85 : 0.5,
-              filter: hexToFilter(color),
-            }}
-          />
-        );
-      })}
+      {/* Canvas-rendered colored mask fills */}
+      <canvas
+        ref={canvasRef}
+        className="absolute inset-0"
+      />
       <svg className="absolute inset-0" width={rect.width} height={rect.height}>
         {instances.map((inst: Instance, i: number) => {
           const [x1, y1, x2, y2] = inst.bbox;
@@ -761,21 +800,4 @@ function Overlay({ imgRef, imageDims, instances, hoveredInst, exemplarBoxes, dra
       </svg>
     </div>
   );
-}
-
-function hexToFilter(hex: string) {
-  const r = parseInt(hex.slice(1, 3), 16);
-  const g = parseInt(hex.slice(3, 5), 16);
-  const b = parseInt(hex.slice(5, 7), 16);
-  return `invert(1) sepia(1) saturate(20) hue-rotate(${rgbToHueRotate(r, g, b)}deg)`;
-}
-function rgbToHueRotate(r: number, g: number, b: number) {
-  const max = Math.max(r, g, b), min = Math.min(r, g, b);
-  let h = 0;
-  if (max === min) h = 0;
-  else if (max === r) h = ((g - b) / (max - min)) * 60;
-  else if (max === g) h = (2 + (b - r) / (max - min)) * 60;
-  else h = (4 + (r - g) / (max - min)) * 60;
-  if (h < 0) h += 360;
-  return Math.round(h);
 }
